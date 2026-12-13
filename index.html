@@ -528,6 +528,7 @@ function gPushPanel(){if(!S.main.gcalOn)return '';const w=gWritable();const pend
   ${needUp?'<p style="font-size:12px;color:#c0392b">일정을 보내려면 권한을 하나 더 허용해야 해요. <a href="#" data-act="gupgrade" style="color:var(--accent)">권한 추가하고 다시 연결</a></p>':''}
   <div class="li"><span style="flex:1">보낼 캘린더</span><select class="inp" style="width:auto;max-width:60%" data-bind="gpushcal">${w.length?w.map(c=>`<option value="${esc(c.id)}" ${c.id===gDefaultCal()?'selected':''}>${esc(c.summary)}</option>`).join(''):'<option>연결 후 선택할 수 있어요</option>'}</select></div>
   <div class="li"><label style="display:flex;align-items:center;gap:6px;font-size:13px"><input type="checkbox" data-act="gpushdef" ${S.main.gPushDefault!==false?'checked':''}> 새 일정을 만들 때 'Google 캘린더에도 추가'를 기본으로 켜기</label></div>
+  <div class="li"><span style="flex:1">보낸 일정의 알림</span><select class="inp" style="width:auto" data-bind="gremind">${[['default','캘린더 기본값'],[-1,'알림 없음'],[0,'일정 시작 시'],[5,'5분 전'],[10,'10분 전'],[15,'15분 전'],[30,'30분 전'],[60,'1시간 전'],[1440,'하루 전']].map(([v,l])=>`<option value="${v}" ${String(S.main.gRemind===undefined?10:S.main.gRemind)===String(v)?'selected':''}>${l}</option>`).join('')}</select></div>
   ${pend?`<p style="font-size:12px" class="muted">보내기 대기 중인 일정 ${pend}개 · 연결되면 자동으로 보내요</p>`:''}
   <div style="margin-top:8px"><button class="btn" data-act="sendallm" ${gCanWrite()?'':'disabled'}>플래너 일정 한 번에 보내기…</button></div>`}
 function vGcal(){
@@ -560,6 +561,8 @@ function gDefaultCal(){const w=gWritable();const d=S.main.gPushCal;return (w.fin
 function gNewId(){const a='0123456789abcdefghijklmnopqrstuv';let s='fp';for(let i=0;i<24;i++)s+=a[Math.floor(Math.random()*32)];return s}
 function gBody(ds,a){const tz=Intl.DateTimeFormat().resolvedOptions().timeZone||'Asia/Seoul';
   const b={id:a.gid,summary:a.title};
+  const rm=S.main.gRemind===undefined?10:S.main.gRemind;   // 분 단위, 'default' = 캘린더 기본 알림, -1 = 알림 없음
+  if(rm!=='default')b.reminders={useDefault:false,overrides:rm>=0?[{method:'popup',minutes:+rm}]:[]};
   if(a.allDay){b.start={date:ds};b.end={date:addDays(ds,1)}}
   else{const at=(d,t)=>t==='24:00'?{dateTime:addDays(d,1)+'T00:00:00',timeZone:tz}:{dateTime:d+'T'+t+':00',timeZone:tz};b.start=at(ds,a.start);b.end=at(ds,a.end)}
   return b}
@@ -940,6 +943,7 @@ const BIND={
   valdesc:el=>{const v=findIn(S.main.values,el.dataset.id);if(v){v.desc=el.value;touch('main')}},
   goalt:el=>{const g=findIn(S.main.goals,el.dataset.id);if(g){g.t=el.value;touch('main')}},
   goaldue:el=>{const g=findIn(S.main.goals,el.dataset.id);if(g){g.due=el.value;touch('main')}},
+  gremind:el=>{S.main.gRemind=el.value==='default'?'default':+el.value;touch('main')},
   gpushcal:el=>{S.main.gPushCal=el.value;touch('main')},
   gcolor:el=>{S.main.gcalColor??={};S.main.gcalColor[el.dataset.id]=el.value;touch('main');render()},
   goalcat:el=>{const g=findIn(S.main.goals,el.dataset.id);if(g){g.cat=el.value;touch('main');render()}}

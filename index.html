@@ -406,6 +406,7 @@ function listen(){
         if(JSON.stringify(merged)!==JSON.stringify(cur)){S.months[ym]={days:merged};changed=true}}});
     if(firstServer)for(const p of pend)rewrite.add(dayKey(p.split('|')[0]));
     if(changed){saveLocal();applyPrefs();safeRender()}
+    if(firstServer||!navigator.onLine)scheduleCarry();
     rewrite.forEach(k=>{if(!timers[k])touch(k)});
     updateSync();
   },err=>{console.error(err);setSync('err')});
@@ -428,7 +429,7 @@ function renderAcct(){const b=$('#acct');if(!CFG){b.textContent='⚙ 동기화 �
     Au.onAuthStateChanged(auth,u=>{
       if(unsub){unsub();unsub=null}
       user=u;renderAcct();
-      if(u){try{localStorage.setItem('fplanner.uid',u.uid)}catch(e){}listen()}
+      if(u){try{localStorage.setItem('fplanner.uid',u.uid)}catch(e){}listen()}else scheduleCarry();
       updateSync();
     });
   }catch(e){console.error(e);setSync(navigator.onLine?'err':'offline')}
@@ -599,17 +600,41 @@ function sendAllModal(){
   <label>보낼 캘린더</label><select class="inp" id="sendCal">${w.map(c=>`<option value="${esc(c.id)}" ${c.id===gDefaultCal()?'selected':''}>${esc(c.summary)}</option>`).join('')}</select>
   <div class="acts" style="flex-wrap:wrap"><button class="btn" data-act="close">취소</button><button class="btn" data-act="sendall" data-scope="future" ${fut.length?'':'disabled'}>오늘 이후만 (${fut.length})</button><button class="btn pri" data-act="sendall" data-scope="all" ${all.length?'':'disabled'}>전부 보내기 (${all.length})</button></div></div></div>`}
 
+/* ---------- 미완료 업무 자동 이월 ---------- */
+const OPEN_S=['','prog','fwd'];
+function autoCarry(){
+  if(S.main.autoCarry===false)return 0;
+  const t=TODAY();
+  if(!S.main.carryFrom){S.main.carryFrom=addDays(t,-1);touch('main')}   // 기능을 켠 날의 어제부터 적용
+  let d=S.main.carryFrom;const min=addDays(t,-30);if(d<min)d=min;
+  let n=0;
+  for(;d<t;d=addDays(d,1)){
+    const m=S.months[d.slice(0,7)],day=m&&m.days&&m.days[d];if(!day||!(day.tasks||[]).length)continue;
+    let ch=false;
+    for(const x of day.tasks){
+      if(!OPEN_S.includes(x.s||'')||x.to)continue;           // 끝난 업무, 이미 옮긴 업무는 건너뜀
+      const td=getDay(t,true),id='c'+x.id;                     // 기기마다 같은 id → 두 기기가 동시에 옮겨도 하나만 생김
+      if(!td.tasks.some(y=>y.id===id)){const k=Math.max(0,...td.tasks.filter(y=>y.p===x.p).map(y=>y.n))+1;
+        td.tasks.push({id,p:x.p,n:k,t:x.t,s:'',from:d,fromId:x.id,hop:(x.hop||0)+1,auto:true})}
+      x.to=t;x.toId=id;if(!x.s)x.s='fwd';ch=true;n++}
+    if(ch)touchDay(d,'tasks');
+  }
+  if(n)touchDay(t,'tasks');
+  return n}
+let carryTimer=null;
+function scheduleCarry(){clearTimeout(carryTimer);carryTimer=setTimeout(()=>{const n=autoCarry();if(n){safeRender();toast(`끝내지 못한 업무 ${n}개를 오늘 목록으로 옮겼어요`)}},800)}
+
 /* ---------- task tracking ---------- */
 const SICON={'':'□',done:'✓',prog:'•',fwd:'→',dlg:'○',del:'×'};
 const SWORD={'':'아직 안 함',done:'완료',prog:'진행 중',fwd:'또 이월',dlg:'위임',del:'못함'};
 const md=ds=>+ds.slice(5,7)+'/'+ +ds.slice(8);
 const ro=ds=>({0:'으로',3:'으로',6:'으로'})[+ds.slice(-1)]||'로';
-function chainEnd(ds,t){let d=ds,cur=t,g=0;while(cur.s==='fwd'&&cur.to&&g++<90){const nt=getDay(cur.to).tasks.find(y=>y.id===cur.toId);if(!nt)break;d=cur.to;cur=nt}return{d,t:cur}}
+function chainEnd(ds,t){let d=ds,cur=t,g=0;while((cur.s==='fwd'||cur.s==='prog')&&cur.to&&g++<90){const nt=getDay(cur.to).tasks.find(y=>y.id===cur.toId);if(!nt)break;d=cur.to;cur=nt}return{d,t:cur}}
 function taskMeta(ds,x){const bits=[];
-  if(x.from)bits.push(`↪ ${md(x.from)}에서 이월${x.hop>1?' · '+x.hop+'회째':''}`);
-  if(x.s==='fwd'&&x.to){const e=chainEnd(ds,x);bits.push(e.d===ds?`→ ${md(x.to)}${ro(x.to)} 이월`:`→ ${md(x.to)}${ro(x.to)} 이월 · 결과: ${md(e.d)} ${SWORD[e.t.s||'']}`)}
+  if(x.from)bits.push(`↪ ${md(x.from)}에서 ${x.auto?'자동 ':''}이월${x.hop>1?' · '+x.hop+'회째':''}`);
+  if((x.s==='fwd'||x.s==='prog')&&x.to){const e=chainEnd(ds,x);bits.push(e.d===ds?`→ ${md(x.to)}${ro(x.to)} 이월`:`→ ${md(x.to)}${ro(x.to)} 이월 · 결과: ${md(e.d)} ${SWORD[e.t.s||'']}`)}
   return bits.join(' · ')}
-function taskShort(ds,x){if(x.s==='fwd'&&x.to){const e=chainEnd(ds,x);return e.d===ds?'':` <span class="tmeta">(${md(e.d)} ${SWORD[e.t.s||'']})</span>`}return x.from?` <span class="tmeta">(이월 ${x.hop||1}회째)</span>`:''}
+function taskShort(ds,x){if((x.s==='fwd'||x.s==='prog')&&x.to){const e=chainEnd(ds,x);return e.d===ds?'':` <span class="tmeta">(${md(e.d)} ${SWORD[e.t.s||'']})</span>`}return x.from?` <span class="tmeta">(이월 ${x.hop||1}회째)</span>`:''}
 function taskStats(dates){const c={done:0,prog:0,fwd:0,dlg:0,del:0,'':0};let n=0;for(const ds of dates)for(const t of getDay(ds).tasks){c[t.s||'']++;n++}return n?c:null}
 function statsLine(label,c){if(!c)return '';return `<div class="wsum">${label} · <span class="t-done">✓ 완료 ${c.done}</span> · → 이월 ${c.fwd} · <span class="t-del">× 못함 ${c.del}</span>${c.dlg?' · ○ 위임 '+c.dlg:''}${c.prog?' · • 진행 중 '+c.prog:''} · □ 남음 ${c['']}</div>`}
 
@@ -677,7 +702,7 @@ function vDaily(){
         <div class="legend">✓완료 · •진행 중 · →내일로 이월 · ○위임함 · ×못함 <span class="muted">(상태 칸을 눌러 바꾸기)</span></div>
         <div class="addrow"><select class="inp" id="newp"><option>A</option><option selected>B</option><option>C</option></select><input class="inp" id="newtask" placeholder="할 일을 입력하고 Enter"><button class="btn pri" data-act="taskadd">추가</button></div>
         ${tasks.map(t=>`<div class="task s-${t.s||'todo'}"><button class="st" data-act="tstat" data-id="${t.id}" title="${STAT[t.s||''][1]||'미완료'}">${STAT[t.s||''][0]}</button><span class="lb">${t.p}${t.n}</span><input class="bare ink" data-bind="task" data-id="${t.id}" value="${esc(t.t)}"><button class="x" data-act="tdel" data-id="${t.id}" title="지우기">×</button>${taskMeta(ui.date,t)?`<div class="tmeta">${esc(taskMeta(ui.date,t))}</div>`:''}</div>`).join('')||'<div class="muted" style="font-size:12px;padding:10px 0">A는 꼭 해야 할 일, B는 해야 할 일, C는 하면 좋은 일이에요.</div>'}
-        <div class="tbtns"><button class="btn" data-act="renum">번호 재정렬</button><button class="btn" data-act="forward">미완료 → 내일로 이월</button></div>
+        <div class="tbtns"><label style="font-size:12px;display:flex;align-items:center;gap:4px;margin-right:auto" title="날짜가 바뀌면 끝내지 못한 업무(표시 없음·진행 중·이월)를 오늘 목록으로 옮겨요"><input type="checkbox" data-act="carrytog" ${S.main.autoCarry!==false?'checked':''}> 자동 이월</label><button class="btn" data-act="renum">번호 재정렬</button><button class="btn" data-act="forward">미완료 → 내일로 이월</button></div>
       </div>
       <div>
         <div class="sec">약속 및 일정 <small>Appointments</small><button class="btn r" data-act="apptnew" data-t="09:00">+ 일정</button></div>
@@ -850,8 +875,11 @@ const ACT={
   dark:()=>{S.main.dark=!S.main.dark;touch('main');applyPrefs()},
   hand:()=>{S.main.hand=!S.main.hand;touch('main');applyPrefs()},
   taskadd:addTask,
-  tstat:el=>{const day=getDay(ui.date,true),t=findIn(day.tasks,el.dataset.id);if(!t)return;t.s=STAT_ORDER[(STAT_ORDER.indexOf(t.s||'')+1)%STAT_ORDER.length];touchDay(ui.date,'tasks');render()},
+  tstat:el=>{const day=getDay(ui.date,true),t=findIn(day.tasks,el.dataset.id);if(!t)return;t.s=STAT_ORDER[(STAT_ORDER.indexOf(t.s||'')+1)%STAT_ORDER.length];
+    if(t.to&&['done','dlg','del'].includes(t.s)){const cd=getDay(t.to),cp=cd.tasks.find(y=>y.id===t.toId);if(cp&&!cp.s&&!cp.to){cd.tasks=cd.tasks.filter(y=>y!==cp);touchDay(t.to,'tasks');delete t.to;delete t.toId}}
+    touchDay(ui.date,'tasks');render()},
   tdel:el=>{const day=getDay(ui.date,true);day.tasks=day.tasks.filter(x=>x.id!==el.dataset.id);touchDay(ui.date,'tasks');render()},
+  carrytog:el=>{S.main.autoCarry=el.checked;if(el.checked)S.main.carryFrom=addDays(TODAY(),-1);touch('main');if(el.checked)scheduleCarry()},
   renum:()=>{const day=getDay(ui.date,true);['A','B','C'].forEach(p=>{day.tasks.filter(x=>x.p===p).sort((a,b)=>a.n-b.n).forEach((x,i)=>x.n=i+1)});touchDay(ui.date,'tasks');render()},
   forward:()=>{const day=getDay(ui.date,true);const nx=addDays(ui.date,1);const nd=getDay(nx,true);let c=0;
     day.tasks.filter(x=>x.s===''||x.s==='prog').forEach(x=>{x.s='fwd';const id=nid();const n=Math.max(0,...nd.tasks.filter(y=>y.p===x.p).map(y=>y.n))+1;nd.tasks.push({id,p:x.p,n,t:x.t,s:'',from:ui.date,fromId:x.id,hop:(x.hop||0)+1});x.to=nx;x.toId=id;c++});
@@ -906,11 +934,9 @@ const ACT={
   google:async()=>{const p=new FB.GoogleAuthProvider();try{await FB.signInWithPopup(auth,p);closeModal()}catch(e){if(['auth/popup-blocked','auth/operation-not-supported-in-this-environment','auth/cancelled-popup-request'].includes(e.code)){FB.signInWithRedirect(auth,p)}else if(e.code!=='auth/popup-closed-by-user')aerr(e)}},
   signin:async()=>{try{await FB.signInWithEmailAndPassword(auth,$('#em').value.trim(),$('#pw').value);closeModal()}catch(e){aerr(e)}},
   signup:async()=>{try{await FB.createUserWithEmailAndPassword(auth,$('#em').value.trim(),$('#pw').value);closeModal();toast('가입했어요')}catch(e){aerr(e)}},
-  logout:async()=>{try{await FB.signOut(auth)}catch(e){}gTok=null;G={cals:[],events:{},fetched:{},lastSync:0};try{localStorage.removeItem('fplanner.gtok');localStorage.removeItem('fplanner.gcal')}catch(e){}S={main:defaultMain(),months:{}};last={};try{localStorage.removeItem('fplanner.v1')}catch(e){}closeModal();applyPrefs();render();
-if('serviceWorker' in navigator&&location.protocol!=='file:'){window.addEventListener('load',()=>navigator.serviceWorker.register('sw.js').catch(e=>console.warn(e)))}toast('로그아웃했어요')},
+  logout:async()=>{try{await FB.signOut(auth)}catch(e){}gTok=null;G={cals:[],events:{},fetched:{},lastSync:0};try{localStorage.removeItem('fplanner.gtok');localStorage.removeItem('fplanner.gcal')}catch(e){}S={main:defaultMain(),months:{}};last={};try{localStorage.removeItem('fplanner.v1')}catch(e){}closeModal();applyPrefs();render();toast('로그아웃했어요')},
   savefile:()=>{const blob=new Blob([JSON.stringify(S)],{type:'application/json'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='franklin-planner-backup-'+TODAY()+'.json';document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},500)},
-  doimport:()=>{try{const o=JSON.parse($('#mt').value);if(!o.main)throw 0;S={main:{...defaultMain(),...o.main},months:o.months||{}};saveLocal();last={};if(user)pushAll();closeModal();applyPrefs();render();
-if('serviceWorker' in navigator&&location.protocol!=='file:'){window.addEventListener('load',()=>navigator.serviceWorker.register('sw.js').catch(e=>console.warn(e)))}toast('불러왔어요')}catch(e){toast('형식이 올바르지 않아요')}}
+  doimport:()=>{try{const o=JSON.parse($('#mt').value);if(!o.main)throw 0;S={main:{...defaultMain(),...o.main},months:o.months||{}};saveLocal();last={};if(user)pushAll();closeModal();applyPrefs();render();toast('불러왔어요')}catch(e){toast('형식이 올바르지 않아요')}}
 };
 document.addEventListener('click',e=>{const el=e.target.closest('[data-act]');if(!el)return;const f=ACT[el.dataset.act];if(f)f(el,e)});
 document.addEventListener('keydown',e=>{if(e.key!=='Enter'||e.isComposing)return;const id=e.target.id;
@@ -956,7 +982,7 @@ document.addEventListener('change',e=>{const b=e.target.dataset&&e.target.datase
 let lastToday=TODAY();
 function dayRoll(){const t=TODAY();if(t===lastToday)return;
   if(ui.date===lastToday)ui.date=t;if(ui.ym===lastToday.slice(0,7))ui.ym=t.slice(0,7);if(ui.year===+lastToday.slice(0,4))ui.year=+t.slice(0,4);
-  lastToday=t;safeRender()}
+  lastToday=t;safeRender();scheduleCarry()}
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')dayRoll()});
 window.addEventListener('focus',dayRoll);setInterval(dayRoll,60e3);
 
@@ -976,6 +1002,7 @@ window.addEventListener('focus',dayRoll);setInterval(dayRoll,60e3);
 (function(){const h=(location.hash||'').slice(1);if(VFN[h])ui.view=h})();
 window.addEventListener('hashchange',()=>{const h=location.hash.slice(1);if(VFN[h]&&h!==ui.view){ui.view=h;render()}});
 applyPrefs();render();
+if(!CFG)scheduleCarry();
 if('serviceWorker' in navigator&&location.protocol!=='file:'){window.addEventListener('load',()=>navigator.serviceWorker.register('sw.js').catch(e=>console.warn(e)))}
 // scroll the time grid near current hour on first load
 </script>
